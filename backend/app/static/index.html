@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Ops Platform</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--tx:#1b1f27;--mut:#6b7280;--bd:#e3e6eb;--ok:#16a34a;--bad:#dc2626;--warn:#d97706;--pri:#2563eb}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1218;--card:#181c25;--tx:#e6e9ef;--mut:#8b93a3;--bd:#2a3040}}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;align-items:center;gap:12px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:5}
+h1{font-size:17px;margin:0;flex:1}h2{font-size:14px;margin:0 0 10px}
+.badge{padding:3px 10px;border-radius:99px;font-size:12px;color:#fff}.live{background:var(--ok)}.down{background:var(--bad)}
+#banner{display:none;background:var(--bad);color:#fff;padding:8px 20px;text-align:center}
+main{padding:16px 20px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;overflow:auto;max-height:420px}
+.wide{grid-column:1/-1}.stats{display:flex;gap:12px;flex-wrap:wrap;padding:16px 20px 0}
+.stat{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 16px;min-width:130px}
+.stat b{display:block;font-size:22px}.stat span{color:var(--mut);font-size:12px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}th{color:var(--mut);font-weight:500;font-size:12px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}.online{background:var(--ok)}.offline{background:var(--bad)}
+.pill{padding:2px 8px;border-radius:6px;font-size:12px;background:var(--bd)}.critical{color:var(--bad)}.warning{color:var(--warn)}
+.open{background:#fee2e2;color:#991b1b}.acknowledged{background:#fef3c7;color:#92400e}.resolved{background:#dcfce7;color:#166534}
+button{padding:4px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx);cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}button.p{background:var(--pri);color:#fff;border-color:var(--pri)}
+code{font:12px ui-monospace,monospace;color:var(--mut)}input,select{padding:5px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx)}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}#detail{white-space:pre-wrap;font:12px ui-monospace,monospace}
+.bad{color:var(--bad)}
+</style></head><body>
+<header><h1>Ops Platform</h1><span id="conn" class="badge down">connecting…</span></header>
+<div id="banner">Connection lost. Showing last known data, reconnecting…</div>
+<div class="stats" id="stats"></div>
+<main>
+ <section class="card"><h2>Devices</h2><table><thead><tr><th>Device</th><th>Status</th><th>Last seen</th><th>Last event time</th></tr></thead><tbody id="devices"></tbody></table></section>
+ <section class="card"><h2>Live events</h2><table><thead><tr><th>Time</th><th>Device</th><th>Type</th><th>Payload</th></tr></thead><tbody id="events"></tbody></table></section>
+ <section class="card wide"><h2>Incidents</h2><table><thead><tr><th>#</th><th>Severity</th><th>State</th><th>Device</th><th>Summary</th><th>Opened</th><th>Events</th><th></th></tr></thead><tbody id="incidents"></tbody></table></section>
+ <section class="card wide" id="detailCard" style="display:none"><h2>Incident detail <button onclick="detailCard.style.display='none'">close</button></h2><div id="detail"></div></section>
+ <section class="card wide"><h2>Rules</h2>
+  <div class="row">
+   <input id="rname" placeholder="Rule name" value="High temp">
+   <select id="rtype" onchange="rtypeChange()"><option value="threshold">threshold</option><option value="event_type">event type</option><option value="silence">silence (no data)</option></select>
+   <span id="rfields"></span>
+   <input id="rdev" placeholder="device id (blank = all)" size="18">
+   <select id="rsev"><option>warning</option><option>critical</option><option>info</option></select>
+   <button class="p" onclick="addRule()">Add rule</button>
+  </div><table><thead><tr><th>#</th><th>Name</th><th>Type</th><th>Config</th><th>Scope</th><th></th></tr></thead><tbody id="rules"></tbody></table></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const T=x=>x?new Date(/Z|[+-]\d\d:?\d\d$/.test(x)?x:x+"Z"):null;
+const tm=x=>x?T(x).toLocaleTimeString():"-";
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let online=false,feed=[];
+function setOnline(v){online=v;$("conn").textContent=v?"Live":"Disconnected";$("conn").className="badge "+(v?"live":"down");$("banner").style.display=v?"none":"block";document.querySelectorAll("button.act").forEach(b=>b.disabled=!v)}
+function renderFeed(){$("events").innerHTML=feed.slice(0,60).map(e=>`<tr><td>${tm(e.received_at)}</td><td>${esc(e.device_id)}</td><td>${esc(e.type)}</td><td><code>${esc(JSON.stringify(e.payload))}</code></td></tr>`).join("")}
+function renderState(s){
+ const st=s.stats,n=st.notifications_by_status||{};
+ $("stats").innerHTML=[["Events / min",st.events_last_minute],["Queue backlog",st.queue_backlog],["Open incidents",(st.incidents_by_state||{}).open||0],["Devices online",`${st.devices_online}/${st.devices_total}`],["Notifications sent / failed",`${n.sent||0} / ${n.failed||0}`]].map(([l,v])=>`<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
+ $("devices").innerHTML=s.devices.map(d=>`<tr><td>${esc(d.id)}</td><td><span class="dot ${d.status}"></span>${d.status}</td><td>${tm(d.last_seen)}</td><td>${tm(d.last_event_ts)}</td></tr>`).join("");
+ $("incidents").innerHTML=s.incidents.map(i=>`<tr><td>${i.id}</td><td class="${i.severity}">${i.severity}</td><td><span class="pill ${i.state}">${i.state}</span></td><td>${esc(i.device_id)}</td><td>${esc(i.summary)}</td><td>${tm(i.opened_at)}</td><td>${i.event_count}</td><td>
+  <button class="act" ${i.state!="open"||!online?"disabled":""} onclick="act(${i.id},'ack')">Ack</button>
+  <button class="act" ${i.state=="resolved"||!online?"disabled":""} onclick="act(${i.id},'resolve')">Resolve</button>
+  <button onclick="showInc(${i.id})">Details</button></td></tr>`).join("")||`<tr><td colspan=8>No incidents</td></tr>`;
+}
+async function act(id,a){const r=await fetch(`/incidents/${id}/${a}`,{method:"POST"});if(!r.ok)alert((await r.json()).detail)}
+async function showInc(id){const d=await (await fetch(`/incidents/${id}`)).json();detailCard.style.display="block";
+ $("detail").textContent=`Incident #${d.id} [${d.state}] ${d.severity}\n${d.summary}\nopened ${d.opened_at}  ack ${d.ack_at||"-"}  resolved ${d.resolved_at||"-"}\n\nNotifications: ${d.notifications.map(n=>n.status+" (attempts "+n.attempts+(n.last_error?", err: "+n.last_error:"")+")").join("; ")||"none"}\n\nWhy it fired:\n`+d.evaluations.map(e=>` - ${e.reason}`).join("\n")+`\n\nEvents (${d.events.length}):\n`+d.events.map(e=>` ${e.ts}  ${e.type}  ${JSON.stringify(e.payload)}  [${e.event_id}]`).join("\n")}
+function rtypeChange(){const t=$("rtype").value;$("rfields").innerHTML=t=="threshold"?`<input id="f_et" value="temperature" size=11 placeholder="event type"><input id="f_field" value="value" size=7 placeholder="field"><select id="f_op"><option>&gt;</option><option>&gt;=</option><option>&lt;</option><option>&lt;=</option><option>==</option></select><input id="f_val" value="80" size=5 type="number">`:t=="event_type"?`<input id="f_et" value="door_open" placeholder="event type">`:`<input id="f_sec" value="30" type="number" size=5> seconds`}
+async function addRule(){const t=$("rtype").value;let config;
+ if(t=="threshold")config={event_type:$("f_et").value,field:$("f_field").value,op:$("f_op").value,value:Number($("f_val").value)};
+ else if(t=="event_type")config={event_type:$("f_et").value};else config={seconds:Number($("f_sec").value)};
+ const r=await fetch("/rules",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:$("rname").value,type:t,device_id:$("rdev").value||null,config,severity:$("rsev").value})});
+ if(!r.ok)alert(JSON.stringify((await r.json()).detail));loadRules()}
+async function loadRules(){const rs=await (await fetch("/rules")).json();
+ $("rules").innerHTML=rs.map(r=>`<tr><td>${r.id}</td><td>${esc(r.name)}</td><td>${r.type}</td><td><code>${esc(JSON.stringify(r.config))}</code></td><td>${r.device_id||"all devices"}</td><td><button onclick="tog(${r.id},${!r.enabled})">${r.enabled?"Disable":"Enable"}</button></td></tr>`).join("")}
+async function tog(id,v){await fetch(`/rules/${id}?enabled=${v}`,{method:"PATCH"});loadRules()}
+async function backfill(){try{feed=(await (await fetch("/events/recent?limit=50")).json());renderFeed()}catch(e){}}
+function connect(){const es=new EventSource("/stream");
+ es.onopen=()=>{setOnline(true);backfill();loadRules()};   // refetch current state after (re)connect
+ es.onerror=()=>setOnline(false);                            // keep last data on screen
+ es.addEventListener("state",e=>renderState(JSON.parse(e.data)));
+ es.addEventListener("events",e=>{const seen=new Set(feed.map(x=>x.event_id));feed=JSON.parse(e.data).reverse().filter(x=>!seen.has(x.event_id)).concat(feed).slice(0,200);renderFeed()})}
+rtypeChange();connect();
+</script></body></html>
